@@ -19,9 +19,8 @@ const questrial = Questrial({
   display: "swap",
 });
 
-// CONFIRM BEFORE GO-LIVE: canonical URL for this veneers landing page.
-// Must match wherever the page is actually deployed.
-const CANONICAL = "https://www.sparklingwhitedental.com.au/west-end-veneers/";
+// Must match the domain the page is served on.
+const CANONICAL = "https://veneers-westend.sparklingwhitedental.com.au/";
 // TODO: swap for a veneers-specific social image when one is available.
 const OG_IMAGE =
   "https://www.sparklingwhitedental.com.au/wp-content/uploads/2025/07/Dentist-West-End-1024x683.jpg";
@@ -31,7 +30,7 @@ const DESCRIPTION =
   "Custom porcelain veneers in West End, Brisbane. See real before & after results. Flexible payment plans. Book your free consultation today.";
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://www.sparklingwhitedental.com.au"),
+  metadataBase: new URL("https://veneers-westend.sparklingwhitedental.com.au"),
   title: TITLE,
   description: DESCRIPTION,
   keywords: [
