@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { BIZ } from "../../data";
+import { normaliseAuPhone } from "../../../lib/phone";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -280,13 +281,14 @@ export async function POST(req: Request) {
 
   const name = str(lead.name);
   const email = str(lead.email);
-  const phone = str(lead.phone);
+  const phone = normaliseAuPhone(str(lead.phone));
   if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
-  if (phone.replace(/\D/g, "").length < 8) {
+  if (!phone) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
+  lead.phone = phone;
 
   // Throttle only submissions that would actually send an SMS — a patient
   // retrying after a typo shouldn't burn their allowance.

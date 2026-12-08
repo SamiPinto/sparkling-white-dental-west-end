@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { BIZ, FORM, TRACKING } from "../app/data";
 import { Icon } from "./icons";
 import { handOffLead } from "../lib/tracking";
+import { normaliseAuPhone } from "../lib/phone";
 
 type Fields = {
   employment: string;
@@ -103,8 +104,9 @@ export function VeneersForm() {
     if (!values.name.trim()) next.name = "Please enter your name.";
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(values.email.trim()))
       next.email = "Please enter a valid email address.";
-    if (values.phone.replace(/\D/g, "").length < 8)
-      next.phone = "Please enter a contact number we can reach you on.";
+    const phone = normaliseAuPhone(values.phone);
+    if (!phone)
+      next.phone = "Please enter a valid Australian mobile or landline number.";
     if (!values.suburb.trim()) next.suburb = "Please enter your suburb.";
     if (!/^\d{4}$/.test(values.postcode.trim()))
       next.postcode = "Please enter a 4-digit postcode.";
@@ -120,7 +122,7 @@ export function VeneersForm() {
     const payload = {
       name: values.name.trim(),
       email: values.email.trim(),
-      phone: values.phone.trim(),
+      phone: phone as string,
       suburb: values.suburb.trim(),
       postcode: values.postcode.trim(),
       employment: values.employment,
@@ -296,6 +298,7 @@ export function VeneersForm() {
                 autoComplete="tel"
                 inputMode="tel"
                 placeholder="04xx xxx xxx"
+                maxLength={20}
                 ref={phoneRef}
                 value={values.phone}
                 onChange={set("phone")}
