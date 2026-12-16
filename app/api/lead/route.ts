@@ -7,10 +7,10 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // ---------------------------------------------------------------
-// Lead endpoint — emails the lead, appends it to a Google Sheet, and fires an
-// SMS on submit.
+// Lead endpoint — emails the lead, appends it to a Google Sheet, fires an
+// SMS, and emails the patient a confirmation on submit.
 //
-// All three channels are attempted independently: one failing never stops the
+// All channels are attempted independently: one failing never stops the
 // others, and none failing ever fails the submission, because the patient
 // should not see an error for a delivery problem at our end. Whatever
 // happens, the full lead is logged so it can be recovered from the platform
@@ -74,6 +74,7 @@ function buildMessage(lead: Lead) {
 
 // Every field the form collects, in the order it is useful to read them.
 const EMAIL_ROWS: [string, string][] = [
+  ["Lead source", "lead_source"],
   ["Name", "name"],
   ["Phone", "phone"],
   ["Email", "email"],
@@ -90,8 +91,36 @@ const EMAIL_ROWS: [string, string][] = [
   ["Google click id", "gclid"],
   ["Meta click id", "fbclid"],
   ["Landing page", "landing_url"],
+  ["Referrer", "referrer"],
   ["Submitted", "submitted_at"],
 ];
+
+// One readable answer to "where did this lead come from", for every lead —
+// UTM tags first, then ad click ids, then the referring site, else Direct.
+function leadSource(lead: Lead) {
+  const utm = str(lead.utm_source);
+  if (utm) {
+    const medium = str(lead.utm_medium);
+    return medium ? `${utm} / ${medium}` : utm;
+  }
+  if (str(lead.gclid)) return "Google Ads";
+  if (str(lead.fbclid)) return "Facebook / Instagram ad";
+
+  let host = "";
+  try {
+    host = new URL(str(lead.referrer, 400)).hostname.replace(/^www\./, "");
+  } catch {}
+  let own = "";
+  try {
+    own = new URL(str(lead.landing_url, 400)).hostname.replace(/^www\./, "");
+  } catch {}
+  if (!host || host === own) return "Direct (no referrer)";
+  if (/(^|\.)google\./.test(host)) return "Google search (organic)";
+  if (/(^|\.)bing\.com$/.test(host)) return "Bing search (organic)";
+  if (/(^|\.)(facebook\.com|fb\.com|instagram\.com)$/.test(host))
+    return "Facebook / Instagram (organic)";
+  return `Website: ${host}`;
+}
 
 function esc(s: string) {
   return s
@@ -181,6 +210,75 @@ ${rows
 // Appends the lead to the shared Google Sheet via an Apps Script web app.
 // The script picks the tab from `location`, so all three sites post to the
 // same URL and land in their own tab.
+// Patient-facing confirmation. The name is only used when it looks like a
+// name, so a bot can't turn this into a relay for its own text.
+async function sendAcknowledgement(lead: Lead) {
+  const host = process.env.SMTP_HOST;
+  const user = process.env.SMTP_USER;
+  const pass = process.env.SMTP_PASS;
+  const patient = str(lead.email);
+  if (!host || !user || !pass || !patient) return false;
+
+  const port = Number(process.env.SMTP_PORT ?? 587);
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+  });
+
+  const first = str(lead.name, 60).split(/\s+/)[0] ?? "";
+  const greeting = /^[A-Za-zÀ-ÖØ-öø-ÿ'-]{1,30}$/.test(first) ? `Hi ${first},` : "Hi there,";
+  const replyTo = (process.env.LEAD_EMAIL_TO ?? "")
+    .split(",")
+    .map((a) => a.trim())
+    .filter(Boolean);
+
+  const text = [
+    greeting,
+    "",
+    `Thanks for your veneers enquiry with ${BIZ.name} ${BIZ.location}. We've received your details.`,
+    "",
+    `Our ${BIZ.location} team will call you to confirm a consultation time that suits you.`,
+    "",
+    `If you'd like to speak with us sooner, call ${BIZ.phone}.`,
+    "",
+    `${BIZ.name} ${BIZ.location}`,
+    BIZ.address,
+    BIZ.phone,
+  ].join("\n");
+
+  const html = `<div style="font-family:system-ui,Segoe UI,Arial,sans-serif;font-size:15px;line-height:1.55;color:#10323d;max-width:560px">
+<p style="margin:0 0 14px">${esc(greeting)}</p>
+<p style="margin:0 0 14px">Thanks for your veneers enquiry with ${esc(BIZ.name)} ${esc(
+    BIZ.location
+  )}. We've received your details.</p>
+<p style="margin:0 0 14px">Our ${esc(
+    BIZ.location
+  )} team will call you to confirm a consultation time that suits you.</p>
+<p style="margin:0 0 22px">If you'd like to speak with us sooner, call <a href="${esc(
+    BIZ.phoneHref
+  )}" style="color:#10323d;font-weight:600">${esc(BIZ.phone)}</a>.</p>
+<p style="margin:0;padding-top:14px;border-top:1px solid #dde6e9;color:#607680;font-size:13px">
+<strong style="color:#10323d">${esc(BIZ.name)} ${esc(BIZ.location)}</strong><br>${esc(
+    BIZ.address
+  )}<br>${esc(BIZ.phone)}</p>
+</div>`;
+
+  await transporter.sendMail({
+    from: {
+      name: `${BIZ.name} ${BIZ.location}`,
+      address: process.env.LEAD_EMAIL_FROM || user,
+    },
+    to: patient,
+    replyTo: replyTo.length ? replyTo : undefined,
+    subject: `We've received your veneers enquiry — ${BIZ.name} ${BIZ.location}`,
+    text,
+    html,
+  });
+  return true;
+}
+
 async function sendToSheet(lead: Lead) {
   const url = process.env.SHEETS_WEBHOOK_URL;
   if (!url) return false;
@@ -298,6 +396,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
   lead.phone = phone;
+  lead.lead_source = leadSource(lead);
 
   // Throttle only submissions that would actually send an SMS — a patient
   // retrying after a typo shouldn't burn their allowance.
@@ -340,11 +439,13 @@ export async function POST(req: Request) {
 
   // Independent channels — one failing must not stop the others, so they are
   // settled rather than awaited in sequence.
-  const [emailResult, sheetResult, smsResult] = await Promise.allSettled([
-    sendEmail(lead),
-    sendToSheet(lead),
-    trySms(),
-  ]);
+  const [emailResult, sheetResult, smsResult, ackResult] =
+    await Promise.allSettled([
+      sendEmail(lead),
+      sendToSheet(lead),
+      trySms(),
+      sendAcknowledgement(lead),
+    ]);
 
   const emailed = emailResult.status === "fulfilled" && emailResult.value;
   const saved = sheetResult.status === "fulfilled" && sheetResult.value;
@@ -362,6 +463,9 @@ export async function POST(req: Request) {
   }
   if (smsResult.status === "rejected") {
     console.error("LEAD: SMS failed", smsResult.reason);
+  }
+  if (ackResult.status === "rejected") {
+    console.error("LEAD: patient acknowledgement failed", ackResult.reason);
   }
 
   // The patient always sees success — their details are captured, and a
